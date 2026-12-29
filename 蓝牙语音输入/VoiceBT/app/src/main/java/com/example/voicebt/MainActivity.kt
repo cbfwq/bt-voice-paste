@@ -163,7 +163,7 @@ class MainActivity : Activity() {
             gatt.setCharacteristicNotification(tx, true)
             val descriptor = tx.getDescriptor(CCCD_UUID)
             if (descriptor != null) {
-                descriptor.value = BluetoothGattCharacteristic.ENABLE_NOTIFICATION_VALUE
+                descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
                 gatt.writeDescriptor(descriptor)
             }
             connected = true
@@ -200,11 +200,6 @@ class MainActivity : Activity() {
                     setStatus("发送失败，请重新连接", Color.parseColor("#C62828"))
                 }
             }
-        }
-
-        @Deprecated("Deprecated in Java")
-        override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
-            handleIncoming(characteristic, value)
         }
 
         @Deprecated("Deprecated in Java")
@@ -687,19 +682,12 @@ class MainActivity : Activity() {
             }
         } ?: return
 
+        @Suppress("DEPRECATION")
         characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-        val accepted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            gatt.writeCharacteristic(
-                characteristic,
-                chunk,
-                BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-            )
-        } else {
-            @Suppress("DEPRECATION")
-            characteristic.value = chunk
-            @Suppress("DEPRECATION")
-            gatt.writeCharacteristic(characteristic)
-        }
+        @Suppress("DEPRECATION")
+        characteristic.value = chunk
+        @Suppress("DEPRECATION")
+        val accepted = gatt.writeCharacteristic(characteristic)
         if (!accepted) {
             synchronized(writeLock) {
                 writing = false
