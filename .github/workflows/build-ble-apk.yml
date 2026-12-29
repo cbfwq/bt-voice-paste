@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -63,9 +63,23 @@ jobs:
           path: 蓝牙语音输入/VoiceBT/gradle-build.log
           if-no-files-found: ignore
 
+      - name: Rename APK
+        working-directory: 蓝牙语音输入/VoiceBT
+        run: cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/VoiceBT-1.3-ble-debug.apk
+
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: VoiceBT-1.3-ble-debug
-          path: 蓝牙语音输入/VoiceBT/app/build/outputs/apk/debug/app-debug.apk
+          path: 蓝牙语音输入/VoiceBT/app/build/outputs/apk/debug/VoiceBT-1.3-ble-debug.apk
           if-no-files-found: error
+
+      - name: Publish prerelease APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="ble-v1.3-test"
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --prerelease --title "BLE v1.3 测试版" --notes "安卓 BLE 客户端测试包。电脑端请使用配套 BLE 测试包，无需 COM 口或系统配对。"
+          fi
+          gh release upload "$tag" "蓝牙语音输入/VoiceBT/app/build/outputs/apk/debug/VoiceBT-1.3-ble-debug.apk" --clobber
