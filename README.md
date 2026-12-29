@@ -4,6 +4,12 @@
 
 电脑端**不需要联网、不需要 COM 口、不需要系统蓝牙配对**，文字仅经蓝牙传输，不写入磁盘，适合医院等内网环境。
 
+## 下载测试版
+
+- 手机端 APK：[VoiceBT-1.3-ble-debug.apk](https://github.com/cbfwq/bt-voice-paste/releases/download/ble-v1.3-test/VoiceBT-1.3-ble-debug.apk)
+- 发布页：[BLE v1.3 测试版](https://github.com/cbfwq/bt-voice-paste/releases/tag/ble-v1.3-test)
+- 电脑端请使用配套的 `蓝牙语音输入-BLE正式测试包.zip`，解压后双击 `电脑端/启动蓝牙语音输入.cmd`。
+
 ## BLE 版目录
 
 | 路径 | 说明 |
