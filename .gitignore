@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.gradle/
+build/
+.idea/
+*.iml
+local.properties
+图标预览.png
