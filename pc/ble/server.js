@@ -56,8 +56,12 @@ function startPython() {
     cwd: __dirname,
     windowsHide: true,
     stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
   });
 
+  pythonProcess.stdin.on('error', (error) => {
+    log(`接收器输入管道错误: ${error.message}`);
+  });
   pythonProcess.stdout.on('data', (data) => {
     const text = data.toString('utf8').trim();
     if (text) log(`[Python] ${text}`);
