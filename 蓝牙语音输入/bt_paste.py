@@ -27,7 +27,10 @@
 import argparse
 import ctypes
 from ctypes import wintypes
+import json
 import os
+from pathlib import Path
+import subprocess
 import sys
 import threading
 import time
@@ -398,6 +401,7 @@ class Tray:
         self.on_exit = None
         self.on_ports = None
         self.status_text = "蓝牙语音接收器已启动"
+        self.ports_label = "串口列表"
         self.pid = os.getpid()
 
     def start(self):
@@ -407,7 +411,7 @@ class Tray:
                 if ev == WM_RBUTTONUP:
                     menu = u32.CreatePopupMenu()
                     u32.AppendMenuW(menu, 0, self.MENU_STATUS, "查看状态")
-                    u32.AppendMenuW(menu, 0, self.MENU_PORTS, "串口列表")
+                    u32.AppendMenuW(menu, 0, self.MENU_PORTS, self.ports_label)
                     u32.AppendMenuW(menu, 0, self.MENU_EXIT, "退出")
                     pt = wintypes.POINT()
                     u32.GetCursorPos(ctypes.byref(pt))
@@ -615,6 +619,132 @@ class Receiver:
                 time.sleep(0.2)
 
 
+class NodeBleService:
+    """管理内置 Node BLE 服务；单文件 EXE 模式下由本进程直接接收文字。"""
+
+    def __init__(self, receiver, tray):
+        self.receiver = receiver
+        self.tray = tray
+        self.process = None
+        self.stopping = False
+        self.lock = threading.Lock()
+        log_dir = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "BtVoicePaste"
+        self.log_path = log_dir / "ble_service.log"
+
+    def _paths(self):
+        if getattr(sys, "_MEIPASS", None):
+            base = Path(sys._MEIPASS)
+            internal = base / "_internal"
+            if internal.exists():
+                base = internal
+        else:
+            base = Path(__file__).resolve().parent.parent / "pc" / "ble"
+
+        node = os.environ.get("BLE_NODE_EXE") or str(base / "runtime" / "node" / "node.exe")
+        server = os.environ.get("BLE_SERVER_SCRIPT") or str(base / "server.js")
+        if not Path(node).exists() and node != "node":
+            node = "node"
+        return base, node, server
+
+    def _service_log(self, message):
+        try:
+            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+            with self.log_path.open("a", encoding="utf-8") as fh:
+                fh.write("%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), message))
+        except Exception:
+            pass
+
+    def start(self):
+        with self.lock:
+            if self.stopping or (self.process and self.process.poll() is None):
+                return
+            base, node, server = self._paths()
+            self._service_log("启动 Node：%s；服务：%s；目录：%s" % (node, server, base))
+            if not Path(server).exists():
+                raise FileNotFoundError("找不到 BLE 服务脚本：%s" % server)
+
+            env = os.environ.copy()
+            env["BLE_EXTERNAL_RECEIVER"] = "1"
+            env["PYTHONIOENCODING"] = "utf-8"
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            self.process = subprocess.Popen(
+                [node, server],
+                cwd=str(base),
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                creationflags=flags,
+            )
+            proc = self.process
+            threading.Thread(target=self._read_stdout, args=(proc,), daemon=True).start()
+            threading.Thread(target=self._read_stderr, args=(proc,), daemon=True).start()
+            threading.Thread(target=self._monitor, args=(proc,), daemon=True).start()
+            self.tray.set_tip("蓝牙语音输入 BLE · 正在启动")
+            self._service_log("Node 进程已创建，PID=%s" % self.process.pid)
+            log("[BLE] Node 服务已启动")
+
+    def _read_stdout(self, proc):
+        try:
+            for raw in iter(proc.stdout.readline, b""):
+                line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+                if line.startswith("__DATA__"):
+                    try:
+                        text = json.loads(line[len("__DATA__"):])
+                    except Exception:
+                        continue
+                    self.receiver.handle_line(text)
+                else:
+                    self._service_log(line)
+                    if "BLE 服务已就绪" in line:
+                        self.tray.set_tip("蓝牙语音输入 BLE · 等待手机连接")
+                        self.tray.balloon("蓝牙语音输入 BLE", "BLE 服务已就绪，等待手机连接")
+                    log("[BLE] %s" % line)
+        except Exception as exc:
+            if not self.stopping:
+                log("[BLE] 读取服务输出失败：%s" % exc)
+
+    def _read_stderr(self, proc):
+        try:
+            for raw in iter(proc.stderr.readline, b""):
+                line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+                if line:
+                    self._service_log("STDERR: %s" % line)
+                    log("[BLE 错误] %s" % line)
+        except Exception as exc:
+            if not self.stopping:
+                log("[BLE 错误] %s" % exc)
+
+    def _monitor(self, proc):
+        code = proc.wait()
+        if self.stopping or self.receiver.stop_event.is_set():
+            return
+        self.tray.set_tip("蓝牙语音输入 BLE · 服务已停止")
+        self.tray.balloon("蓝牙语音输入 BLE", "BLE 服务已停止，3 秒后自动重启")
+        self._service_log("Node 服务退出，code=%s，3 秒后重启" % code)
+        log("[BLE] Node 服务退出（code=%s），3 秒后重启" % code)
+        if self.receiver.stop_event.wait(3):
+            return
+        try:
+            self.start()
+        except Exception as exc:
+            log("[BLE] 自动重启失败：%s" % exc)
+            self.tray.balloon("蓝牙语音输入 BLE", "BLE 服务重启失败：%s" % exc)
+
+    def stop(self):
+        self.stopping = True
+        proc = self.process
+        if proc and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=3)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+
 def main():
     parser = argparse.ArgumentParser(description="蓝牙语音接收与自动粘贴")
     parser.add_argument("--list", action="store_true", help="列出所有串口")
@@ -629,9 +759,13 @@ def main():
                         help="多端口时单个端口等待多久后切换（秒）")
     parser.add_argument("--stdin", action="store_true",
                         help="从标准输入读取文字（供 Node BLE 服务端调用）")
+    parser.add_argument("--tray-node", action="store_true",
+                        help="单文件托盘模式：启动内置 Node BLE 服务")
     args = parser.parse_args()
+    if getattr(sys, "frozen", False) and len(sys.argv) == 1:
+        args.tray_node = True
 
-    if args.stdin:
+    if args.stdin or args.tray_node:
         args.port = "BLE"
         args.ports = ["BLE"]
         ports = []
@@ -639,8 +773,8 @@ def main():
         ports = list_ports()
 
     def ports_text():
-        if args.stdin:
-            return "当前为 BLE 模式，不使用 COM 口。\n文字由 Node BLE 服务端通过标准输入送入。"
+        if args.stdin or args.tray_node:
+            return "当前为 BLE 模式，不使用 COM 口。\n文字由内置 Node BLE 服务送入。"
         if not ports:
             return "未找到任何串口。\n请先在 Windows 蓝牙设置中配对手机，并勾选「串行端口」服务。"
         return "\n".join("%s  %s" % (name, "[蓝牙串口]" if is_bt else "")
@@ -651,7 +785,7 @@ def main():
         message_box(ports_text(), "串口列表")
         return
 
-    if not args.stdin:
+    if not (args.stdin or args.tray_node):
         if args.port:
             args.ports = [args.port.upper()]
         else:
@@ -661,14 +795,25 @@ def main():
     tray = Tray()
     tray.start()
     receiver = Receiver(args, tray)
+    node_service = None
     tray.on_exit = lambda: (receiver.stop_event.set(), u32.PostQuitMessage(0))
     tray.on_ports = lambda: message_box(
-        ports_text() + "\n\n当前监听：" + ", ".join(args.ports), "串口列表")
-    tray.set_tip("蓝牙语音接收器 · BLE 待连接")
-    tray.balloon("蓝牙语音接收器",
-                 "已启动，等待手机通过 BLE 发送（%s）" % ", ".join(args.ports))
+        ports_text() + "\n\n当前监听：" + ", ".join(args.ports),
+        "BLE 状态" if (args.stdin or args.tray_node) else "串口列表")
 
-    if args.stdin:
+    if args.tray_node:
+        tray.ports_label = "BLE 状态"
+        node_service = NodeBleService(receiver, tray)
+        try:
+            node_service.start()
+        except Exception as exc:
+            message_box("BLE 服务启动失败：\n\n%s" % exc, "蓝牙语音输入 BLE")
+            receiver.stop_event.set()
+            u32.PostQuitMessage(0)
+        tray.set_tip("蓝牙语音输入 BLE · 正在启动")
+    elif args.stdin:
+        tray.ports_label = "BLE 状态"
+
         def stdin_worker():
             stream = getattr(sys.stdin, "buffer", sys.stdin)
             try:
@@ -688,18 +833,25 @@ def main():
                 u32.PostQuitMessage(0)
 
         worker = threading.Thread(target=stdin_worker, daemon=True)
+        worker.start()
+        tray.set_tip("蓝牙语音接收器 · BLE 待连接")
     else:
         if not any(is_bt for _, is_bt in ports) and not args.port:
             message_box("未检测到蓝牙串口。\n\n请先在 Windows 蓝牙设置中配对手机，"
                         "并在设备属性中启用「串行端口」服务，然后重启本程序。\n\n"
                         "右键托盘图标可随时查看串口列表。", "尚未发现蓝牙串口")
         worker = threading.Thread(target=receiver.run, daemon=True)
+        worker.start()
+        tray.set_tip("蓝牙语音接收器 · 等待手机连接")
+        tray.balloon("蓝牙语音接收器",
+                     "已启动，等待手机通过 BLE 发送（%s）" % ", ".join(args.ports))
 
-    worker.start()
     try:
         tray.run()
     finally:
         receiver.stop_event.set()
+        if node_service:
+            node_service.stop()
         tray.stop()
 
 

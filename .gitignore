@@ -4,6 +4,9 @@ node_modules/
 pc/ble/runtime/
 pc/ble/build/
 pc/ble/*.spec
+pc/build_ble/
+pc/*.spec
+pc/*.exe
 .gradle/
 build/
 .idea/

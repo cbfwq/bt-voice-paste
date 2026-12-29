@@ -8,13 +8,15 @@
 
 - 手机端 APK：[VoiceBT-1.3-ble-debug.apk](https://github.com/cbfwq/bt-voice-paste/releases/download/ble-v1.3-test/VoiceBT-1.3-ble-debug.apk)
 - 发布页：[BLE v1.3 测试版](https://github.com/cbfwq/bt-voice-paste/releases/tag/ble-v1.3-test)
-- 电脑端请使用配套的 `蓝牙语音输入-BLE正式测试包.zip`，解压后双击 `电脑端/启动蓝牙语音输入.cmd`。
+- 电脑端推荐使用单文件程序 `蓝牙语音输入-BLE版.exe`：双击后仅在系统托盘运行，右键托盘图标可查看状态或退出。
+- 也可使用 `蓝牙语音输入-BLE正式测试包.zip` 中的命令行启动方式。
 
 ## BLE 版目录
 
 | 路径 | 说明 |
 |---|---|
-| `pc/ble/启动蓝牙语音输入.cmd` | 电脑端 BLE 启动入口 |
+| `pc/ble/启动蓝牙语音输入.cmd` | 电脑端 BLE 命令行启动入口 |
+| `pc/build_ble_exe.bat` | 打包单文件托盘程序，输出 `pc/蓝牙语音输入-BLE版.exe` |
 | `pc/ble/server.js` | Node BLE 服务端，提供 Nordic UART Service |
 | `pc/ble/package.json` | Node 依赖与启动命令 |
 | `pc/ble/runtime/` | 正式测试包内的 Node 与文字接收器运行时（打包时生成） |
@@ -24,7 +26,7 @@
 
 ## 使用步骤
 
-1. **启动电脑端**：解压 BLE 测试包，双击 `启动蓝牙语音输入.cmd`，保持窗口打开。看到 `BLE 服务已就绪` 即可。
+1. **启动电脑端**：双击 `蓝牙语音输入-BLE版.exe`。程序不弹命令行窗口，只在系统托盘运行；右键托盘图标可「查看状态」「BLE 状态」「退出」。
 2. **安装手机端**：安装 `VoiceBT-1.3-ble-debug.apk`，允许“附近的设备”或蓝牙扫描/连接权限。
 3. **连接**：手机端点击「连接电脑」，程序自动扫描并连接 `BLE-Voice-Input`。无需在手机或 Windows 系统设置里配对。
 4. **语音输入**：把光标放到要输入的文本框，点手机端蓝色按钮「用输入法语音输入」，按输入法麦克风说话；停顿 2.5 秒自动发送并清空，也可点「发送文字」。
@@ -44,6 +46,15 @@ npm start
 ```
 
 Node 服务端会启动 Python 接收器的 `--stdin` 模式。若 Python 接收器退出，Node 会在 3 秒后自动重启。
+
+**单文件托盘 EXE**（Windows + Python 3 + PyInstaller）：
+
+```bat
+cd pc
+build_ble_exe.bat
+```
+
+生成 `pc/蓝牙语音输入-BLE版.exe`。Node 运行时、BLE 模块和 Python 接收逻辑全部内嵌，无需安装 Python/Node，也不需要旁边的文件夹。
 
 ## 手机端构建
 

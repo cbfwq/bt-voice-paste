@@ -7,6 +7,7 @@ const SERVICE_UUID = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
 const RX_UUID = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
 const TX_UUID = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
 const IDLE_FLUSH_MS = 350;
+const externalReceiver = process.env.BLE_EXTERNAL_RECEIVER === '1';
 
 function pickFile(candidates, fallback) {
   for (const candidate of candidates) {
@@ -48,6 +49,10 @@ function log(message) {
 
 function startPython() {
   if (pythonProcess || stopping) return;
+  if (externalReceiver) {
+    log('使用外置托盘接收器（单文件 EXE 模式）');
+    return;
+  }
 
   const executable = receiverExe || pythonExe;
   const args = receiverExe ? ['--stdin'] : [pythonScript, '--stdin'];
@@ -84,7 +89,12 @@ function startPython() {
 
 function forwardLine(line) {
   const text = line.replace(/[\r\n]+$/, '');
-  if (!text || !pythonProcess || !pythonProcess.stdin.writable) return;
+  if (!text) return;
+  if (externalReceiver) {
+    process.stdout.write('__DATA__' + JSON.stringify(text) + '\n');
+    return;
+  }
+  if (!pythonProcess || !pythonProcess.stdin.writable) return;
 
   const targetProcess = pythonProcess;
   writeQueue = writeQueue.then(() => new Promise((resolve) => {
@@ -191,7 +201,7 @@ async function main() {
   console.log('=== 蓝牙语音输入 BLE 版 - 电脑端 ===');
   console.log('无需网络，无需 COM 口。按 Ctrl+C 退出。\n');
 
-  if (!receiverExe && !fs.existsSync(pythonScript)) {
+  if (!externalReceiver && !receiverExe && !fs.existsSync(pythonScript)) {
     throw new Error(`找不到文字接收器脚本: ${pythonScript}`);
   }
 
