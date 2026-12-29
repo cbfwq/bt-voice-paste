@@ -3,8 +3,9 @@
 蓝牙语音接收器（内网零依赖版）
 仅使用 Python 标准库 + ctypes，无需 pip install，无需联网。
 
-原理：手机通过经典蓝牙串口(SPP)发送 UTF-8 文本 -> 本程序写入 Windows 剪贴板
+原理：手机通过 BLE 发送 UTF-8 文本 -> Node BLE 服务端 -> 本程序写入 Windows 剪贴板
       -> 模拟 Ctrl+V 粘贴到当前光标所在窗口（或用 Unicode 逐字输入）。
+      仍保留经典蓝牙串口(SPP)兼容模式。
 
 用法：
   bt_paste.exe --list              列出所有串口（标出蓝牙串口）
@@ -13,6 +14,7 @@
   bt_paste.exe --mode type         病历系统禁用粘贴时，改用逐字输入
   bt_paste.exe --append            连续语音追加到剪贴板现有文字后面
   bt_paste.exe --no-paste          只写剪贴板，不自动粘贴
+  bt_paste.exe --stdin             从标准输入读取（供 Node BLE 服务端调用）
 
 协议（手机端发送）：
   普通文本 + \n      写入剪贴板并粘贴
@@ -625,10 +627,20 @@ def main():
     parser.add_argument("--idle", type=int, default=250, help="无换行时，静默多少毫秒算一条消息")
     parser.add_argument("--scan-timeout", type=int, default=20,
                         help="多端口时单个端口等待多久后切换（秒）")
+    parser.add_argument("--stdin", action="store_true",
+                        help="从标准输入读取文字（供 Node BLE 服务端调用）")
     args = parser.parse_args()
 
-    ports = list_ports()
+    if args.stdin:
+        args.port = "BLE"
+        args.ports = ["BLE"]
+        ports = []
+    else:
+        ports = list_ports()
+
     def ports_text():
+        if args.stdin:
+            return "当前为 BLE 模式，不使用 COM 口。\n文字由 Node BLE 服务端通过标准输入送入。"
         if not ports:
             return "未找到任何串口。\n请先在 Windows 蓝牙设置中配对手机，并勾选「串行端口」服务。"
         return "\n".join("%s  %s" % (name, "[蓝牙串口]" if is_bt else "")
@@ -639,11 +651,12 @@ def main():
         message_box(ports_text(), "串口列表")
         return
 
-    if args.port:
-        args.ports = [args.port.upper()]
-    else:
-        bt = [name for name, is_bt in ports if is_bt]
-        args.ports = bt if bt else [name for name, _ in ports]
+    if not args.stdin:
+        if args.port:
+            args.ports = [args.port.upper()]
+        else:
+            bt = [name for name, is_bt in ports if is_bt]
+            args.ports = bt if bt else [name for name, _ in ports]
 
     tray = Tray()
     tray.start()
@@ -651,14 +664,37 @@ def main():
     tray.on_exit = lambda: (receiver.stop_event.set(), u32.PostQuitMessage(0))
     tray.on_ports = lambda: message_box(
         ports_text() + "\n\n当前监听：" + ", ".join(args.ports), "串口列表")
-    tray.set_tip("蓝牙语音接收器 · 待连接")
-    tray.balloon("蓝牙语音接收器", "已启动，等待手机发送（%s）" % ", ".join(args.ports))
-    if not any(is_bt for _, is_bt in ports) and not args.port:
-        message_box("未检测到蓝牙串口。\n\n请先在 Windows 蓝牙设置中配对手机，"
-                    "并在设备属性中启用「串行端口」服务，然后重启本程序。\n\n"
-                    "右键托盘图标可随时查看串口列表。", "尚未发现蓝牙串口")
+    tray.set_tip("蓝牙语音接收器 · BLE 待连接")
+    tray.balloon("蓝牙语音接收器",
+                 "已启动，等待手机通过 BLE 发送（%s）" % ", ".join(args.ports))
 
-    worker = threading.Thread(target=receiver.run, daemon=True)
+    if args.stdin:
+        def stdin_worker():
+            stream = getattr(sys.stdin, "buffer", sys.stdin)
+            try:
+                while not receiver.stop_event.is_set():
+                    raw = stream.readline()
+                    if not raw:
+                        break
+                    if isinstance(raw, bytes):
+                        line = raw.decode("utf-8", errors="replace")
+                    else:
+                        line = raw
+                    receiver.handle_line(line)
+            except Exception as exc:
+                log("[标准输入] 读取失败: %s" % exc)
+            finally:
+                receiver.stop_event.set()
+                u32.PostQuitMessage(0)
+
+        worker = threading.Thread(target=stdin_worker, daemon=True)
+    else:
+        if not any(is_bt for _, is_bt in ports) and not args.port:
+            message_box("未检测到蓝牙串口。\n\n请先在 Windows 蓝牙设置中配对手机，"
+                        "并在设备属性中启用「串行端口」服务，然后重启本程序。\n\n"
+                        "右键托盘图标可随时查看串口列表。", "尚未发现蓝牙串口")
+        worker = threading.Thread(target=receiver.run, daemon=True)
+
     worker.start()
     try:
         tray.run()

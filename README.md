@@ -1,70 +1,73 @@
-# 蓝牙语音输入（内网离线版）
+# 蓝牙语音输入（BLE 离线版）
 
-安卓手机语音输入 → 经典蓝牙串口（SPP）→ 内网电脑自动粘贴到当前光标处。
+安卓手机语音输入 → 低功耗蓝牙 BLE → Windows 电脑自动粘贴到当前光标处。
 
-电脑端**不需要联网、不需要安装 Python 或任何第三方库、不监听网络端口、不把文字写入磁盘**，适合医院等内网环境。
+电脑端**不需要联网、不需要 COM 口、不需要系统蓝牙配对**，文字仅经蓝牙传输，不写入磁盘，适合医院等内网环境。
 
-## 目录结构
+## BLE 版目录
 
 | 路径 | 说明 |
 |---|---|
-| `蓝牙语音输入/手机端-蓝牙语音输入.apk` | 手机端安装包（v1.2，含自定义头像图标） |
-| `蓝牙语音输入/蓝牙语音接收.exe` | 电脑端单文件可执行程序（Windows 64 位，免安装） |
-| `蓝牙语音输入/bt_paste.py` | 电脑端源码，仅用 Python 标准库 + ctypes |
-| `蓝牙语音输入/VoiceBT/` | 手机端 Android Kotlin 工程（Android Studio / Gradle 可编译） |
-| `蓝牙语音输入/图标预览.png` | 自定义图标预览 |
-| `pc/build_exe.bat` | 在开发机打包电脑端 exe，输出到 `pc/`，文件名与发布版一致 |
+| `pc/ble/启动蓝牙语音输入.cmd` | 电脑端 BLE 启动入口 |
+| `pc/ble/server.js` | Node BLE 服务端，提供 Nordic UART Service |
+| `pc/ble/package.json` | Node 依赖与启动命令 |
+| `pc/ble/runtime/` | 正式测试包内的 Node 与文字接收器运行时（打包时生成） |
+| `蓝牙语音输入/VoiceBT/` | 手机端 Android Kotlin BLE 客户端 |
+| `蓝牙语音输入/bt_paste.py` | Windows 剪贴板、自动粘贴、逐字输入与托盘接收器 |
+| `.github/workflows/build-ble-apk.yml` | GitHub Actions 自动构建 APK |
 
 ## 使用步骤
 
-1. **配对蓝牙**：Windows「设置 → 蓝牙和其他设备 → 添加设备」，配对手机；确认设备服务中有「串行端口」（设备管理器会出现 `Bluetooth 串行端口 (COMx)`）。电脑无蓝牙需插 USB 蓝牙适配器。
-2. **启动电脑端**：双击 `蓝牙语音输入/蓝牙语音接收.exe`，右下角托盘出现图标（不抢焦点）。右键托盘 →「串口列表」可查看 COM 口。
-3. **安装手机端**：把 `蓝牙语音输入/手机端-蓝牙语音输入.apk` 装到安卓手机，允许蓝牙权限，选中已配对电脑 →「连接电脑」。
-   - 若连接失败，勾选「监听模式」→「开始监听」，由电脑侧主动连接串口。
-4. **语音输入**：把光标放到要输入的文本框，点蓝色按钮「用输入法语音输入」，按自己输入法（讯飞/搜狗/百度等）的麦克风说话；停顿 2.5 秒自动发送并清空输入框，也可点「发送文字」手动发送。
+1. **启动电脑端**：解压 BLE 测试包，双击 `启动蓝牙语音输入.cmd`，保持窗口打开。看到 `BLE 服务已就绪` 即可。
+2. **安装手机端**：安装 `VoiceBT-1.3-ble-debug.apk`，允许“附近的设备”或蓝牙扫描/连接权限。
+3. **连接**：手机端点击「连接电脑」，程序自动扫描并连接 `BLE-Voice-Input`。无需在手机或 Windows 系统设置里配对。
+4. **语音输入**：把光标放到要输入的文本框，点手机端蓝色按钮「用输入法语音输入」，按输入法麦克风说话；停顿 2.5 秒自动发送并清空，也可点「发送文字」。
 
-## 电脑端参数
+电脑端与手机端必须同时打开蓝牙。BLE 不依赖 Wi-Fi、路由器、互联网或 COM 口。
 
-```text
-蓝牙语音接收.exe --list              列出所有串口（标出蓝牙串口）
-蓝牙语音接收.exe --port COM5         指定串口
-蓝牙语音接收.exe --mode type         病历系统禁用 Ctrl+V 时改用 Unicode 逐字输入
-蓝牙语音接收.exe --append            连续多句合并后再粘贴
-蓝牙语音接收.exe --no-paste          只写剪贴板，不自动粘贴
-```
+## 电脑端运行方式
 
-手机 → 电脑的文本协议：每行一条 UTF-8 文本，以 `\n` 结束；控制命令 `C:ENTER`、`C:CLEAR`、`C:MODE_PASTE`、`C:MODE_TYPE`。
+正式测试包已内置 Node 和 `bt_paste_stdin.exe`，直接双击启动即可。
 
-## 从源码构建
-
-**电脑端 exe**（在装有 Python 3 与 PyInstaller 的开发机上）：
+开发环境运行：
 
 ```bat
-cd pc
-build_exe.bat
+cd pc\ble
+npm install
+npm start
 ```
 
-生成的 `蓝牙语音接收.exe` 会输出到 `pc/` 目录，可直接替换 `蓝牙语音输入/蓝牙语音接收.exe`。内网电脑直接拷贝 exe 运行，无需 Python 环境。
+Node 服务端会启动 Python 接收器的 `--stdin` 模式。若 Python 接收器退出，Node 会在 3 秒后自动重启。
 
-**手机端 APK**（JDK 17 + Android SDK 34 + Gradle 8.7）：
+## 手机端构建
+
+JDK 17 + Android SDK 34 + Gradle 8.7：
 
 ```bat
-cd 蓝牙语音输入/VoiceBT
-gradle assembleDebug
+cd 蓝牙语音输入\VoiceBT
+gradle wrapper --gradle-version 8.7 --distribution-type bin
+gradlew assembleDebug
 ```
 
-产物在 `app/build/outputs/apk/debug/app-debug.apk`。
+产物：`app/build/outputs/apk/debug/app-debug.apk`。
 
-## 自定义图标
+仓库推送到 `main` 时，GitHub Actions 也会自动构建并上传 APK Artifact。
 
-图标资源位于 `蓝牙语音输入/VoiceBT/app/src/main/res/mipmap-*`。如需替换，请直接替换这些目录中的 `ic_launcher`、`ic_launcher_round` 及相关自适应图标 XML，然后在 Android Studio 中重新构建 APK。
+## 蓝牙协议
 
-> 隐私提示：仓库内的 APK、图标预览与安卓资源中包含作者个人头像。若公开分发给他人，请先替换为自己的照片或改用系统默认图标。
+使用 Nordic UART Service：
 
-## 说明
+- Service：`6e400001-b5a3-f393-e0a9-e50e24dcca9e`
+- RX Write：`6e400002-b5a3-f393-e0a9-e50e24dcca9e`
+- TX Notify：`6e400003-b5a3-f393-e0a9-e50e24dcca9e`
 
-- 语音识别在手机端完成，调用的是手机自带输入法的语音功能，不依赖 Google 语音服务；如需直接调用识别引擎，可用手机端「选引擎识别」按钮自行指定。
-- 蓝牙有效距离约 10 米；文字仅经蓝牙串口传输，不经过任何网络。
+每行一条 UTF-8 文本，以 `\n` 结束；不带换行的手机 App 会在 350 ms 空闲后自动提交。长文本会按 BLE MTU 分包。
+
+控制命令：`C:ENTER`、`C:CLEAR`、`C:MODE_PASTE`、`C:MODE_TYPE`。
+
+## 经典蓝牙兼容模式
+
+旧版 `蓝牙语音接收.exe` 仍保留经典蓝牙串口（SPP）兼容模式；新的 BLE 测试包不需要旧 exe，也不依赖 COM 口。
 
 ## 许可
 

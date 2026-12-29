@@ -4,9 +4,18 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
+import android.bluetooth.BluetoothGattService
 import android.bluetooth.BluetoothManager
-import android.bluetooth.BluetoothServerSocket
-import android.bluetooth.BluetoothSocket
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.le.BluetoothLeScanner
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -16,6 +25,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelUuid
 import android.speech.RecognizerIntent
 import android.text.Editable
 import android.text.TextWatcher
@@ -32,49 +42,227 @@ import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
-import java.io.IOException
-import java.io.OutputStream
+import java.util.ArrayDeque
 import java.util.UUID
 
 class MainActivity : Activity() {
-
-    private val sppUuid: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
 
     private lateinit var statusText: TextView
     private lateinit var logText: TextView
     private lateinit var deviceSpinner: Spinner
     private lateinit var resultEdit: EditText
     private lateinit var autoSend: CheckBox
-    private lateinit var listenMode: CheckBox
     private lateinit var connectBtn: Button
 
     private var btAdapter: BluetoothAdapter? = null
+    private var bleScanner: BluetoothLeScanner? = null
     private val devices = mutableListOf<BluetoothDevice>()
-    private var btSocket: BluetoothSocket? = null
-    private var outStream: OutputStream? = null
+    private var bluetoothGatt: BluetoothGatt? = null
+    private var rxCharacteristic: BluetoothGattCharacteristic? = null
+    private var txCharacteristic: BluetoothGattCharacteristic? = null
+    private var connected = false
     private var connecting = false
+    private var scanning = false
+    private var autoConnectAfterScan = false
+    private var manualDisconnect = false
+    private var reconnectAttempts = 0
+    private var targetDevice: BluetoothDevice? = null
+    private var negotiatedMtu = 23
+    private val writeQueue = ArrayDeque<ByteArray>()
+    private var writing = false
+    private val writeLock = Any()
+
     private var imeCaptureMode = false
     private val imeHandler = Handler(Looper.getMainLooper())
     private var imeRunnable: Runnable? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var reconnectRunnable: Runnable? = null
+    private var scanTimeoutRunnable: Runnable? = null
 
     companion object {
         private const val REQ_BT_PERMISSION = 1001
         private const val REQ_VOICE = 1002
+        private const val SCAN_TIMEOUT_MS = 12000L
+        private const val PC_NAME = "BLE-Voice-Input"
+
+        private val SERVICE_UUID: UUID =
+            UUID.fromString("6e400001-b5a3-f393-e0a9-e50e24dcca9e")
+        private val RX_UUID: UUID =
+            UUID.fromString("6e400002-b5a3-f393-e0a9-e50e24dcca9e")
+        private val TX_UUID: UUID =
+            UUID.fromString("6e400003-b5a3-f393-e0a9-e50e24dcca9e")
+        private val CCCD_UUID: UUID =
+            UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+    }
+
+    private val gattCallback = object : BluetoothGattCallback() {
+        override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+            when (newState) {
+                BluetoothProfile.STATE_CONNECTED -> {
+                    connecting = false
+                    reconnectAttempts = 0
+                    manualDisconnect = false
+                    runOnUiThread {
+                        setStatus("已连接，正在发现服务...", Color.parseColor("#E65100"))
+                        appendLog("BLE 已连接：${targetDevice?.name ?: targetDevice?.address ?: "电脑"}")
+                    }
+                    if (gatt.device.bondState != BluetoothDevice.BOND_BONDED) {
+                        // BLE 不要求系统配对。部分设备会在首次写入时弹配对框，属正常情况。
+                        appendLog("提示：BLE 无需在系统设置中配对")
+                    }
+                    gatt.requestMtu(517)
+                }
+
+                BluetoothProfile.STATE_DISCONNECTED -> {
+                    connected = false
+                    connecting = false
+                    clearWriteQueue()
+                    runOnUiThread {
+                        setStatus("蓝牙已断开", Color.parseColor("#607D8B"))
+                        appendLog("BLE 已断开（status=$status）")
+                    }
+                    closeGatt()
+                    if (!manualDisconnect && reconnectAttempts < 3) {
+                        scheduleReconnect()
+                    } else if (!manualDisconnect) {
+                        runOnUiThread {
+                            setStatus("自动重连失败，请重新连接", Color.parseColor("#C62828"))
+                            toast("自动重连失败，请重新扫描连接")
+                        }
+                    }
+                }
+            }
+        }
+
+        override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+            negotiatedMtu = if (status == BluetoothGatt.GATT_SUCCESS) mtu else 23
+            runOnUiThread { appendLog("MTU：$negotiatedMtu") }
+            gatt.discoverServices()
+        }
+
+        override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                runOnUiThread {
+                    setStatus("发现蓝牙服务失败：$status", Color.parseColor("#C62828"))
+                    appendLog("发现蓝牙服务失败：$status")
+                }
+                return
+            }
+            val service = gatt.getService(SERVICE_UUID)
+            rxCharacteristic = service?.getCharacteristic(RX_UUID)
+            txCharacteristic = service?.getCharacteristic(TX_UUID)
+            if (rxCharacteristic == null || txCharacteristic == null) {
+                runOnUiThread {
+                    setStatus("电脑未提供 BLE 语音服务", Color.parseColor("#C62828"))
+                    toast("请确认电脑端已启动 BLE 版")
+                }
+                return
+            }
+            gatt.setCharacteristicNotification(txCharacteristic, true)
+            val descriptor = txCharacteristic?.getDescriptor(CCCD_UUID)
+            if (descriptor != null) {
+                descriptor.value = BluetoothGattCharacteristic.ENABLE_NOTIFICATION_VALUE
+                gatt.writeDescriptor(descriptor)
+            }
+            connected = true
+            runOnUiThread {
+                setStatus("已连接：${targetDevice?.name ?: targetDevice?.address ?: "电脑"}",
+                    Color.parseColor("#2E7D32"))
+                connectBtn.text = "重新连接"
+                appendLog("BLE 语音服务已就绪")
+            }
+        }
+
+        override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+            if (descriptor.uuid == CCCD_UUID) {
+                runOnUiThread {
+                    appendLog(if (status == BluetoothGatt.GATT_SUCCESS) "电脑通知已启用" else "通知启用失败：$status")
+                }
+            }
+        }
+
+        override fun onCharacteristicWrite(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
+            synchronized(writeLock) {
+                writing = false
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+                    if (writeQueue.isNotEmpty()) writeQueue.removeFirst()
+                } else {
+                    writeQueue.clear()
+                }
+            }
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                writeNextCharacteristic()
+            } else {
+                runOnUiThread {
+                    appendLog("发送失败：GATT status=$status")
+                    setStatus("发送失败，请重新连接", Color.parseColor("#C62828"))
+                }
+            }
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
+            handleIncoming(characteristic, value)
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+            handleIncoming(characteristic, characteristic.value ?: byteArrayOf())
+        }
+
+        override fun onCharacteristicChanged(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            value: ByteArray
+        ) {
+            handleIncoming(characteristic, value)
+        }
+    }
+
+    private val scanCallback = object : ScanCallback() {
+        override fun onScanResult(callbackType: Int, result: ScanResult?) {
+            val device = result?.device ?: return
+            if (!ensurePermission()) return
+            val name = try { device.name ?: result.scanRecord?.deviceName } catch (_: SecurityException) { null }
+            val matchesService = result.scanRecord?.serviceUuids?.any { it.uuid == SERVICE_UUID } == true
+            if (!matchesService && name != PC_NAME) return
+
+            val existing = devices.firstOrNull { it.address == device.address }
+            if (existing == null) devices.add(device)
+            devices.sortBy { it.name ?: it.address }
+            updateDeviceSpinner()
+            appendLog("发现 BLE 设备：${name ?: device.address}")
+
+            if (autoConnectAfterScan && (name == PC_NAME || matchesService)) {
+                autoConnectAfterScan = false
+                stopScan()
+                selectDevice(device)
+                connectDevice(device)
+            }
+        }
+
+        override fun onScanFailed(errorCode: Int) {
+            scanning = false
+            autoConnectAfterScan = false
+            runOnUiThread {
+                setStatus("BLE 扫描失败：$errorCode", Color.parseColor("#C62828"))
+                appendLog("BLE 扫描失败：$errorCode")
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         val blue = Color.parseColor("#1565C0")
-
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(20), dp(18), dp(24))
             setBackgroundColor(Color.parseColor("#F4F6F9"))
         }
 
-        root.addView(label("蓝牙语音输入", 22f, true, blue))
-        root.addView(label("手机输入法语音 -> 蓝牙串口 -> 电脑自动粘贴", 13f, false,
+        root.addView(label("蓝牙语音输入 BLE 版", 22f, true, blue))
+        root.addView(label("手机输入法语音 -> 低功耗蓝牙 BLE -> 电脑自动粘贴", 13f, false,
             Color.parseColor("#607D8B")).apply {
             setPadding(0, dp(2), 0, dp(14))
         })
@@ -82,7 +270,7 @@ class MainActivity : Activity() {
         statusText = label("蓝牙状态：初始化中...", 15f, true, Color.parseColor("#263238"))
         root.addView(statusText.apply { setPadding(0, 0, 0, dp(12)) })
 
-        root.addView(label("已配对的蓝牙设备", 14f, true))
+        root.addView(label("扫描到的 BLE 设备", 14f, true))
         deviceSpinner = Spinner(this).apply { setPadding(0, dp(6), 0, dp(6)) }
         root.addView(deviceSpinner)
 
@@ -91,9 +279,10 @@ class MainActivity : Activity() {
             setPadding(0, dp(8), 0, dp(8))
         }
         connectBtn = button("连接电脑") {
-            if (listenMode.isChecked) startListen() else connectSelected()
+            val selected = devices.getOrNull(deviceSpinner.selectedItemPosition)
+            if (selected != null) connectDevice(selected) else startScan(true)
         }
-        val refreshBtn = button("刷新设备") { loadDevices() }
+        val refreshBtn = button("扫描设备") { startScan(false) }
         val disconnectBtn = button("断开") { disconnect() }
         rowConnect.addView(connectBtn, LinearLayout.LayoutParams(0,
             LinearLayout.LayoutParams.WRAP_CONTENT, 1.3f))
@@ -103,14 +292,10 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f).apply { leftMargin = dp(8) })
         root.addView(rowConnect)
 
-        listenMode = CheckBox(this).apply {
-            text = "监听模式（由电脑主动连接，用于传出串口）"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setOnCheckedChangeListener { _, checked ->
-                connectBtn.text = if (checked) "开始监听" else "连接电脑"
-            }
-        }
-        root.addView(listenMode)
+        root.addView(label("先启动电脑端，再点「连接电脑」。无需系统配对，也无需 COM 口。",
+            12f, false, Color.parseColor("#607D8B")).apply {
+            setPadding(0, dp(2), 0, dp(8))
+        })
 
         val voiceBtn = Button(this).apply {
             text = "用输入法语音输入"
@@ -207,9 +392,10 @@ class MainActivity : Activity() {
 
         setContentView(ScrollView(this).apply { addView(root) })
 
-        btAdapter = (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
-            ?: BluetoothAdapter.getDefaultAdapter()
-        loadDevices()
+        val manager = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        btAdapter = manager?.adapter ?: BluetoothAdapter.getDefaultAdapter()
+        bleScanner = btAdapter?.bluetoothLeScanner
+        updateDeviceSpinner()
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
@@ -242,18 +428,27 @@ class MainActivity : Activity() {
     }
 
     private fun appendLog(line: String) {
-        val cur = logText.text.toString()
-        val lines = (cur + "\n" + line).trim().split("\n").takeLast(12)
-        logText.text = lines.joinToString("\n")
+        runOnUiThread {
+            val cur = logText.text.toString()
+            val lines = (cur + "\n" + line).trim().split("\n").takeLast(12)
+            logText.text = lines.joinToString("\n")
+        }
     }
 
     private fun ensurePermission(): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)
-            != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(
-                arrayOf(android.Manifest.permission.BLUETOOTH_CONNECT),
-                REQ_BT_PERMISSION)
+        val permissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            arrayOf(
+                android.Manifest.permission.BLUETOOTH_SCAN,
+                android.Manifest.permission.BLUETOOTH_CONNECT
+            )
+        } else {
+            emptyArray()
+        }
+        val missing = permissions.filter {
+            checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty()) {
+            requestPermissions(missing.toTypedArray(), REQ_BT_PERMISSION)
             return false
         }
         return true
@@ -264,154 +459,251 @@ class MainActivity : Activity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQ_BT_PERMISSION) {
-            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                loadDevices()
+            if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
+                startScan(autoConnectAfterScan)
             } else {
                 setStatus("蓝牙权限未授予", Color.parseColor("#C62828"))
-                toast("请允许蓝牙连接权限")
+                toast("请允许蓝牙扫描和连接权限")
             }
         }
     }
 
-    private fun loadDevices() {
+    private fun updateDeviceSpinner() {
+        val names = devices.map { deviceName(it) }
+        deviceSpinner.adapter = ArrayAdapter(this,
+            android.R.layout.simple_spinner_item, names).apply {
+            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        }
+    }
+
+    private fun deviceName(device: BluetoothDevice): String {
+        return try {
+            val name = device.name
+            if (name.isNullOrBlank()) device.address else "$name (${device.address.takeLast(5)})"
+        } catch (_: SecurityException) {
+            device.address
+        }
+    }
+
+    private fun selectDevice(device: BluetoothDevice) {
+        val index = devices.indexOfFirst { it.address == device.address }
+        if (index >= 0) deviceSpinner.setSelection(index)
+    }
+
+    private fun startScan(connectWhenFound: Boolean) {
         if (!ensurePermission()) return
         val adapter = btAdapter
         if (adapter == null) {
             setStatus("本机不支持蓝牙", Color.parseColor("#C62828"))
             return
         }
-        devices.clear()
-        try {
-            devices.addAll(adapter.bondedDevices.sortedBy { it.name ?: "" })
-        } catch (e: SecurityException) {
-            setStatus("读取蓝牙设备失败：${e.message}", Color.parseColor("#C62828"))
+        if (!adapter.isEnabled) {
+            setStatus("请先打开手机蓝牙", Color.parseColor("#C62828"))
+            toast("请先打开手机蓝牙")
             return
         }
-        val names = devices.map { "${it.name ?: "未知设备"} (${it.address})" }
-        deviceSpinner.adapter = ArrayAdapter(this,
-            android.R.layout.simple_spinner_item, names).apply {
-            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        val scanner = bleScanner ?: adapter.bluetoothLeScanner
+        if (scanner == null) {
+            setStatus("本机不支持 BLE 扫描", Color.parseColor("#C62828"))
+            return
         }
-        if (devices.isEmpty()) {
-            setStatus("未找到已配对设备，请先在手机蓝牙设置中配对电脑",
-                Color.parseColor("#E65100"))
-        } else {
-            setStatus("已找到 ${devices.size} 个已配对设备，请选择电脑并连接")
+
+        stopScan()
+        devices.clear()
+        updateDeviceSpinner()
+        autoConnectAfterScan = connectWhenFound
+        scanning = true
+        setStatus("正在扫描 BLE-Voice-Input ...", Color.parseColor("#E65100"))
+        appendLog("开始 BLE 扫描")
+
+        val filter = ScanFilter.Builder()
+            .setServiceUuid(ParcelUuid(SERVICE_UUID))
+            .build()
+        val settings = ScanSettings.Builder()
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .setReportDelay(0)
+            .build()
+        try {
+            scanner.startScan(listOf(filter), settings, scanCallback)
+        } catch (e: SecurityException) {
+            scanning = false
+            setStatus("没有蓝牙扫描权限", Color.parseColor("#C62828"))
+            return
+        } catch (e: Exception) {
+            scanning = false
+            setStatus("启动扫描失败：${e.message}", Color.parseColor("#C62828"))
+            return
+        }
+
+        scanTimeoutRunnable = Runnable {
+            stopScan()
+            autoConnectAfterScan = false
+            if (devices.isEmpty()) {
+                setStatus("未找到电脑，请启动电脑端后重试", Color.parseColor("#C62828"))
+                appendLog("扫描超时：未找到 BLE-Voice-Input")
+                toast("未找到电脑。请确认电脑端已启动，并保持蓝牙打开")
+            } else {
+                setStatus("扫描完成，请选择设备后连接")
+            }
+        }
+        mainHandler.postDelayed(scanTimeoutRunnable!!, SCAN_TIMEOUT_MS)
+    }
+
+    private fun stopScan() {
+        scanTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        scanTimeoutRunnable = null
+        if (!scanning) return
+        scanning = false
+        try {
+            bleScanner?.stopScan(scanCallback)
+        } catch (_: Exception) {
         }
     }
 
     private fun connectSelected() {
-        if (!ensurePermission()) return
-        if (connecting) return
-        val adapter = btAdapter
-        if (adapter == null || !adapter.isEnabled) {
-            toast("请先打开手机蓝牙")
-            return
-        }
-        val dev = devices.getOrNull(deviceSpinner.selectedItemPosition)
-        if (dev == null) {
-            toast("请先配对电脑蓝牙")
-            return
-        }
-        connecting = true
-        disconnect()
-        val devName = dev.name ?: dev.address
-        setStatus("正在连接 $devName ...", Color.parseColor("#E65100"))
-        Thread {
-            var sock: BluetoothSocket? = null
-            try {
-                sock = dev.createRfcommSocketToServiceRecord(sppUuid)
-                try {
-                    sock!!.connect()
-                } catch (e: IOException) {
-                    try { sock?.close() } catch (_: Exception) { }
-                    sock = dev.createInsecureRfcommSocketToServiceRecord(sppUuid)
-                    sock!!.connect()
-                }
-                outStream = sock!!.outputStream
-                btSocket = sock
-                runOnUiThread {
-                    setStatus("已连接：$devName", Color.parseColor("#2E7D32"))
-                    appendLog("蓝牙串口已连接：$devName")
-                }
-            } catch (e: Exception) {
-                try { sock?.close() } catch (_: Exception) { }
-                runOnUiThread {
-                    setStatus("连接失败：${e.message ?: "无法建立串口"}",
-                        Color.parseColor("#C62828"))
-                    appendLog("连接失败：${e.message}")
-                    toast("连接失败：请确认电脑已配对并启用「串行端口」服务")
-                }
-            } finally {
-                connecting = false
-            }
-        }.start()
+        val device = devices.getOrNull(deviceSpinner.selectedItemPosition)
+        if (device == null) startScan(true) else connectDevice(device)
     }
 
-    private fun startListen() {
+    private fun connectDevice(device: BluetoothDevice) {
         if (!ensurePermission()) return
         val adapter = btAdapter
         if (adapter == null || !adapter.isEnabled) {
             toast("请先打开手机蓝牙")
             return
         }
-        disconnect()
-        setStatus("正在监听，等待电脑连接...", Color.parseColor("#E65100"))
-        Thread {
-            try {
-                val server: BluetoothServerSocket =
-                    adapter.listenUsingRfcommWithServiceRecord("VoiceBT", sppUuid)
-                val sock = server.accept(60000)
-                try { server.close() } catch (_: Exception) { }
-                if (sock != null) {
-                    outStream = sock.outputStream
-                    btSocket = sock
-                    val name = try {
-                        sock.remoteDevice.name ?: sock.remoteDevice.address
-                    } catch (_: Exception) { "电脑" }
-                    runOnUiThread {
-                        setStatus("已连接：$name", Color.parseColor("#2E7D32"))
-                        appendLog("蓝牙串口已连接（监听模式）：$name")
-                    }
-                } else {
-                    runOnUiThread {
-                        setStatus("监听超时，未收到电脑连接", Color.parseColor("#C62828"))
-                        appendLog("监听超时（60 秒）")
-                    }
-                }
-            } catch (e: Exception) {
-                runOnUiThread {
-                    setStatus("监听失败：${e.message ?: "未知错误"}", Color.parseColor("#C62828"))
-                    appendLog("监听失败：${e.message}")
-                }
+        if (connecting || connected) disconnect()
+        stopScan()
+        reconnectRunnable?.let { mainHandler.removeCallbacks(it) }
+        targetDevice = device
+        connecting = true
+        manualDisconnect = false
+        reconnectAttempts = 0
+        negotiatedMtu = 23
+        clearWriteQueue()
+        setStatus("正在连接 ${deviceName(device)} ...", Color.parseColor("#E65100"))
+        appendLog("连接 BLE 设备：${deviceName(device)}")
+        try {
+            bluetoothGatt = device.connectGatt(this, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+            if (bluetoothGatt == null) {
+                connecting = false
+                setStatus("无法创建 GATT 连接", Color.parseColor("#C62828"))
             }
-        }.start()
+        } catch (e: SecurityException) {
+            connecting = false
+            setStatus("没有蓝牙连接权限", Color.parseColor("#C62828"))
+        } catch (e: Exception) {
+            connecting = false
+            setStatus("连接失败：${e.message}", Color.parseColor("#C62828"))
+        }
+    }
+
+    private fun scheduleReconnect() {
+        reconnectAttempts += 1
+        val device = targetDevice ?: return
+        appendLog("${reconnectAttempts} 秒后尝试自动重连")
+        reconnectRunnable = Runnable {
+            if (manualDisconnect) return@Runnable
+            runOnUiThread {
+                setStatus("正在自动重连（$reconnectAttempts/3）...", Color.parseColor("#E65100"))
+            }
+            try {
+                bluetoothGatt = device.connectGatt(this, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+            } catch (e: Exception) {
+                appendLog("自动重连失败：${e.message}")
+                if (reconnectAttempts < 3) scheduleReconnect()
+            }
+        }
+        mainHandler.postDelayed(reconnectRunnable!!, reconnectAttempts * 1000L)
     }
 
     private fun disconnect() {
-        try { outStream?.close() } catch (_: Exception) { }
-        try { btSocket?.close() } catch (_: Exception) { }
-        outStream = null
-        btSocket = null
+        manualDisconnect = true
+        autoConnectAfterScan = false
+        reconnectRunnable?.let { mainHandler.removeCallbacks(it) }
+        stopScan()
+        clearWriteQueue()
+        try { bluetoothGatt?.disconnect() } catch (_: Exception) { }
+        closeGatt()
+        connected = false
+        connecting = false
+        connectBtn.text = "连接电脑"
         setStatus("蓝牙未连接", Color.parseColor("#607D8B"))
     }
 
+    private fun closeGatt() {
+        try { bluetoothGatt?.close() } catch (_: Exception) { }
+        bluetoothGatt = null
+        rxCharacteristic = null
+        txCharacteristic = null
+    }
+
+    private fun clearWriteQueue() {
+        synchronized(writeLock) {
+            writeQueue.clear()
+            writing = false
+        }
+    }
+
+    private fun handleIncoming(characteristic: BluetoothGattCharacteristic, value: ByteArray) {
+        if (characteristic.uuid == TX_UUID && value.isNotEmpty()) {
+            appendLog("电脑：${value.toString(Charsets.UTF_8)}")
+        }
+    }
+
     private fun sendRaw(line: String): Boolean {
-        val os = outStream
-        if (os == null) {
+        if (!connected || bluetoothGatt == null || rxCharacteristic == null) {
             toast("请先点击「连接电脑」")
             return false
         }
-        return try {
-            os.write((line + "\n").toByteArray(Charsets.UTF_8))
-            os.flush()
-            appendLog("已发送：${line.take(60)}")
-            true
-        } catch (e: IOException) {
-            disconnect()
-            appendLog("发送失败：${e.message}")
-            toast("发送失败，蓝牙已断开，请重新连接")
-            false
+        val bytes = (line + "\n").toByteArray(Charsets.UTF_8)
+        val chunkSize = maxOf(20, negotiatedMtu - 3)
+        synchronized(writeLock) {
+            var offset = 0
+            while (offset < bytes.size) {
+                val end = minOf(offset + chunkSize, bytes.size)
+                writeQueue.addLast(bytes.copyOfRange(offset, end))
+                offset = end
+            }
+        }
+        writeNextCharacteristic()
+        appendLog("已发送：${line.take(60)}")
+        return true
+    }
+
+    private fun writeNextCharacteristic() {
+        val gatt = bluetoothGatt
+        val characteristic = rxCharacteristic
+        if (gatt == null || characteristic == null) {
+            synchronized(writeLock) { writing = false }
+            return
+        }
+        val chunk = synchronized(writeLock) {
+            if (writing || writeQueue.isEmpty()) null else {
+                writing = true
+                writeQueue.first()
+            }
+        } ?: return
+
+        characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        val accepted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            gatt.writeCharacteristic(
+                characteristic,
+                chunk,
+                BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            characteristic.value = chunk
+            @Suppress("DEPRECATION")
+            gatt.writeCharacteristic(characteristic)
+        }
+        if (!accepted) {
+            synchronized(writeLock) {
+                writing = false
+                writeQueue.removeFirst()
+            }
+            writeNextCharacteristic()
         }
     }
 
@@ -498,5 +790,13 @@ class MainActivity : Activity() {
         if (autoSend.isChecked) {
             if (sendRaw(text)) resultEdit.setText("")
         }
+    }
+
+    override fun onDestroy() {
+        imeRunnable?.let { imeHandler.removeCallbacks(it) }
+        reconnectRunnable?.let { mainHandler.removeCallbacks(it) }
+        stopScan()
+        disconnect()
+        super.onDestroy()
     }
 }
