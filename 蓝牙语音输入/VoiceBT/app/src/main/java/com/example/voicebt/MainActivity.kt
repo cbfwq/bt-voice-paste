@@ -149,17 +149,19 @@ class MainActivity : Activity() {
                 return
             }
             val service = gatt.getService(SERVICE_UUID)
-            rxCharacteristic = service?.getCharacteristic(RX_UUID)
-            txCharacteristic = service?.getCharacteristic(TX_UUID)
-            if (rxCharacteristic == null || txCharacteristic == null) {
+            val rx = service?.getCharacteristic(RX_UUID)
+            val tx = service?.getCharacteristic(TX_UUID)
+            if (rx == null || tx == null) {
                 runOnUiThread {
                     setStatus("电脑未提供 BLE 语音服务", Color.parseColor("#C62828"))
                     toast("请确认电脑端已启动 BLE 版")
                 }
                 return
             }
-            gatt.setCharacteristicNotification(txCharacteristic, true)
-            val descriptor = txCharacteristic?.getDescriptor(CCCD_UUID)
+            rxCharacteristic = rx
+            txCharacteristic = tx
+            gatt.setCharacteristicNotification(tx, true)
+            val descriptor = tx.getDescriptor(CCCD_UUID)
             if (descriptor != null) {
                 descriptor.value = BluetoothGattCharacteristic.ENABLE_NOTIFICATION_VALUE
                 gatt.writeDescriptor(descriptor)

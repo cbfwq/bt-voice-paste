@@ -40,7 +40,28 @@ jobs:
 
       - name: Build debug APK
         working-directory: 蓝牙语音输入/VoiceBT
-        run: ./gradlew :app:assembleDebug --stacktrace
+        run: |
+          set -o pipefail
+          ./gradlew :app:assembleDebug --stacktrace 2>&1 | tee gradle-build.log
+
+      - name: Show compiler errors
+        if: failure()
+        working-directory: 蓝牙语音输入/VoiceBT
+        run: |
+          count=0
+          while IFS= read -r line; do
+            echo "::error::${line#e: }"
+            count=$((count + 1))
+            if [ "$count" -ge 5 ]; then break; fi
+          done < <(grep -E '(^e:|^FAILURE:|^\* What went wrong:)' gradle-build.log || true)
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: VoiceBT-build-log
+          path: 蓝牙语音输入/VoiceBT/gradle-build.log
+          if-no-files-found: ignore
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
