@@ -8,9 +8,11 @@ if not exist "%NODE_EXE%" (
     where node >nul 2>nul
     if errorlevel 1 set "NODE_EXE=%USERPROFILE%\.workbuddy\binaries\node\versions\22.23.4-6\node.exe"
 )
-if not exist "%~dp0runtime\python\bt_paste_stdin.exe" goto start
-
-set "BLE_RECEIVER_EXE=%~dp0runtime\python\bt_paste_stdin.exe"
+if exist "%~dp0runtime\python\bt_paste_stdin.exe" (
+    set "BLE_RECEIVER_EXE=%~dp0runtime\python\bt_paste_stdin.exe"
+) else if exist "%~dp0runtime\python\bt_paste_stdin\bt_paste_stdin.exe" (
+    set "BLE_RECEIVER_EXE=%~dp0runtime\python\bt_paste_stdin\bt_paste_stdin.exe"
+)
 
 :start
 echo 正在启动蓝牙语音输入 BLE 版...

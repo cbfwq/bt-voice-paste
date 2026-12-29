@@ -18,6 +18,7 @@ function pickFile(candidates, fallback) {
 const receiverExe = pickFile([
   process.env.BLE_RECEIVER_EXE,
   path.join(__dirname, 'runtime', 'python', 'bt_paste_stdin.exe'),
+  path.join(__dirname, 'runtime', 'python', 'bt_paste_stdin', 'bt_paste_stdin.exe'),
   path.join(__dirname, 'bt_paste_stdin.exe'),
 ], null);
 
