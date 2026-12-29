@@ -4,12 +4,14 @@
 
 电脑端**不需要联网、不需要 COM 口、不需要系统蓝牙配对**，文字仅经蓝牙传输，不写入磁盘，适合医院等内网环境。
 
-## 下载测试版
+## 下载正式版
 
-- 手机端 APK：[VoiceBT-1.3-ble-debug.apk](https://github.com/cbfwq/bt-voice-paste/releases/download/ble-v1.3-test/VoiceBT-1.3-ble-debug.apk)
-- 发布页：[BLE v1.3 测试版](https://github.com/cbfwq/bt-voice-paste/releases/tag/ble-v1.3-test)
-- 电脑端推荐使用单文件程序 `蓝牙语音输入-BLE版.exe`：双击后仅在系统托盘运行，右键托盘图标可查看状态或退出。
-- 也可使用 `蓝牙语音输入-BLE正式测试包.zip` 中的命令行启动方式。
+- 发布页：[蓝牙语音输入 BLE v1.3.0](https://github.com/cbfwq/bt-voice-paste/releases/tag/v1.3.0)
+- 电脑端单文件 EXE：[BtVoiceInput-BLE-v1.3.0.exe](https://github.com/cbfwq/bt-voice-paste/releases/download/v1.3.0/BtVoiceInput-BLE-v1.3.0.exe)
+- 手机端 APK：[VoiceBT-1.3-ble-debug.apk](https://github.com/cbfwq/bt-voice-paste/releases/download/v1.3.0/VoiceBT-1.3-ble-debug.apk)
+- 组合包：[BtVoiceInput-BLE-v1.3.0.zip](https://github.com/cbfwq/bt-voice-paste/releases/download/v1.3.0/BtVoiceInput-BLE-v1.3.0.zip)
+
+电脑端双击 EXE 后仅在系统托盘运行，右键托盘图标可查看状态或退出。
 
 ## BLE 版目录
 
