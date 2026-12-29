@@ -13,7 +13,7 @@
 | `蓝牙语音输入/bt_paste.py` | 电脑端源码，仅用 Python 标准库 + ctypes |
 | `蓝牙语音输入/VoiceBT/` | 手机端 Android Kotlin 工程（Android Studio / Gradle 可编译） |
 | `蓝牙语音输入/图标预览.png` | 自定义图标预览 |
-| `pc/build_exe.bat` | 在开发机等非中文路径下重新打包电脑端 exe |
+| `pc/build_exe.bat` | 在开发机打包电脑端 exe，输出到 `pc/`，文件名与发布版一致 |
 
 ## 使用步骤
 
@@ -44,7 +44,7 @@ cd pc
 build_exe.bat
 ```
 
-把生成的 `BtVoicePaste.exe` 拷贝回 `蓝牙语音输入/` 即可。内网电脑直接拷贝 exe 运行，无需 Python 环境。
+生成的 `蓝牙语音接收.exe` 会输出到 `pc/` 目录，可直接替换 `蓝牙语音输入/蓝牙语音接收.exe`。内网电脑直接拷贝 exe 运行，无需 Python 环境。
 
 **手机端 APK**（JDK 17 + Android SDK 34 + Gradle 8.7）：
 
@@ -57,7 +57,7 @@ gradle assembleDebug
 
 ## 自定义图标
 
-用 `tools/make_icon.py`（需 Pillow）可以从自己的照片生成安卓各密度图标与自适应图标，覆盖 `蓝牙语音输入/VoiceBT/app/src/main/res/mipmap-*`。
+图标资源位于 `蓝牙语音输入/VoiceBT/app/src/main/res/mipmap-*`。如需替换，请直接替换这些目录中的 `ic_launcher`、`ic_launcher_round` 及相关自适应图标 XML，然后在 Android Studio 中重新构建 APK。
 
 > 隐私提示：仓库内的 APK、图标预览与安卓资源中包含作者个人头像。若公开分发给他人，请先替换为自己的照片或改用系统默认图标。
 
@@ -65,3 +65,7 @@ gradle assembleDebug
 
 - 语音识别在手机端完成，调用的是手机自带输入法的语音功能，不依赖 Google 语音服务；如需直接调用识别引擎，可用手机端「选引擎识别」按钮自行指定。
 - 蓝牙有效距离约 10 米；文字仅经蓝牙串口传输，不经过任何网络。
+
+## 许可
+
+本项目采用 MIT License，详见 [LICENSE](LICENSE)。
